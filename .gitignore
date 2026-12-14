@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 原始文件有版權，不上傳
+data/raw/
+data/processed/
+
+# API 金鑰
+.env
