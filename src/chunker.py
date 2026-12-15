@@ -26,12 +26,24 @@ def find_footer(pages):
     return footer
 
 
+def has_chinese(line):
+    """True if the line contains any Chinese character."""
+    for ch in line:
+        if "\u4e00" <= ch <= "\u9fff":
+            return True
+    return False
+
+
 def read_lines(pages, footer):
     """Return every useful line as (page number, text)."""
     lines = []
     for p in pages:
         for line in p["text"].split("\n"):
             line = line.strip()
+            if line.isdigit():
+                continue
+            if has_chinese(line):
+                continue
             if line and line not in footer:
                 lines.append((p["page"], line))
     return lines
@@ -41,8 +53,15 @@ def is_speaker(line):
     """True if this line is a speaker heading."""
     if line == "Operator":
         return True
+    if line.startswith("Q – ") or line.startswith("A – "):
+        return True
+    
     parts = line.split(" - ")
-    return len(parts) == 3
+    if len(parts) == 3:
+        return True
+    if line.endswith("Officer") or line.endswith("Director"):
+        return len(line.split(", ")) == 2
+    return False
 
 
 def group_turns(lines):
@@ -51,9 +70,9 @@ def group_turns(lines):
     section = None                                    
     for page, line in lines:
         marker = line.replace(" ", "")                
-        if marker == "PRESENTATION":                  
+        if marker in ("PRESENTATION", "PREPAREDREMARKS"):                  
             section = "presentation"                  
-        elif marker == "QUESTIONSANDANSWERS":         
+        elif marker in ("QUESTIONSANDANSWERS", "[Q&A]"):         
             section = "qa"                            
         elif marker == "DISCLAIMER":                  
             section = None                            
