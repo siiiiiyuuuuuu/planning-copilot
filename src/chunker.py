@@ -8,6 +8,7 @@ from parse_pdf import read_pages
 
 MAX_CHARS = 1500
 MIN_CHARS = 100
+ASML_SPEAKERS = ("Christophe Fouquet", "Roger Dassen")
 
 def find_footer(pages):
     """Return the lines that appear on almost every page."""
@@ -44,6 +45,8 @@ def read_lines(pages, footer):
                 continue
             if has_chinese(line):
                 continue
+            if line.startswith("Page ") and " of " in line:
+                continue
             if line and line not in footer:
                 lines.append((p["page"], line))
     return lines
@@ -53,6 +56,10 @@ def is_speaker(line):
     """True if this line is a speaker heading."""
     if line == "Operator":
         return True
+
+    if line in ASML_SPEAKERS:
+        return True
+
     if line.startswith("Q – ") or line.startswith("A – "):
         return True
     
@@ -70,11 +77,11 @@ def group_turns(lines):
     section = None                                    
     for page, line in lines:
         marker = line.replace(" ", "")                
-        if marker in ("PRESENTATION", "PREPAREDREMARKS"):                  
+        if marker in ("PRESENTATION", "PREPAREDREMARKS", "Transcript"):                  
             section = "presentation"                  
         elif marker in ("QUESTIONSANDANSWERS", "[Q&A]"):         
             section = "qa"                            
-        elif marker == "DISCLAIMER":                  
+        elif marker in ("DISCLAIMER", "-EndofQ&Asession-", "ForwardLookingStatements"):                  
             section = None                            
         elif section is None:                         
             pass                                      
