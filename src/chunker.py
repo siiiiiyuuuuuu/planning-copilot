@@ -64,7 +64,7 @@ def is_speaker(line):
         return True
     
     parts = line.split(" - ")
-    if len(parts) == 3:
+    if len(parts) >= 3:
         return True
     if line.endswith("Officer") or line.endswith("Director"):
         return len(line.split(", ")) == 2
