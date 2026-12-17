@@ -1,3 +1,6 @@
 pymupdf
 pandas
 openpyxl
+matplotlib
+numpy
+scikit-learn
