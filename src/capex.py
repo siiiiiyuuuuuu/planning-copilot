@@ -4,8 +4,9 @@ Capex is not in the historical operating data file, so it is read from the repor
 - tsmc_YYYYQn_management_report.pdf: the cash flow table gives this quarter, last quarter and the
   same quarter a year earlier (NT$ billions); a 4Q report also gives this year and last year;
   section V gives this year's quarters in US$ billions.
-- tsmc_YYYY_annual_report.pdf: "Recent Years Major Capital Expenditures" gives this year and last
-  year (NT$ thousands), and the sentence under it says how much annual capacity grew that year.
+- tsmc_YYYY_annual_report.pdf: the "Major Capital Expenditure" table gives this year and last year
+  (2013 and later reports) or four years (2007-2011 reports), in NT$ thousands. Some reports also
+  say how much annual capacity grew that year.
 The same number often appears in several reports; the checks make sure they agree.
 
 Output: data/processed/tsmc_capex_quarterly.csv  (quarter, NT$ billions, US$ billions)
@@ -29,15 +30,22 @@ NUMBER = re.compile(r"\(?[\d,]+(\.\d+)?\)?")              # 356.91, (1,272.41), 
 QUARTER = re.compile(r"[1-4]Q\d{2}")                       # 4Q25
 YEAR = re.compile(r"(19|20)\d{2}")                         # 2025
 HEADER = re.compile(r"\(in (NT|US)\$ billions\)", re.IGNORECASE)
+ROW = re.compile(r"^(?:\S+ )?(Production|R&D|Others|Total)\b")   # table rows; one stray word allowed before
 CAPACITY = re.compile(r"capacity increased by approximately ([\d.]+) million 12-inch\s+"
                       r"equivalent wafers in (\d{4})", re.IGNORECASE)
 
 pymupdf.TOOLS.mupdf_display_errors(False)   # these PDFs trigger harmless repair warnings
 
 
-def page_lines(page, tolerance=2.5):
-    """Text of a page as lines, rebuilt from word positions so that a table row stays on one line."""
-    words = sorted(page.get_text("words"), key=lambda w: ((w[1] + w[3]) / 2, w[0]))
+def page_lines(page, tolerance=2.5, x_range=None):
+    """Text of a page as lines, rebuilt from word positions so that a table row stays on one line.
+
+    With x_range=(left, right), only the words that start inside that range are used.
+    """
+    words = page.get_text("words")
+    if x_range:
+        words = [w for w in words if x_range[0] <= w[0] < x_range[1]]
+    words = sorted(words, key=lambda w: ((w[1] + w[3]) / 2, w[0]))
     lines, current, current_y = [], [], None
     for word in words:
         y = (word[1] + word[3]) / 2              # middle of the word, top to bottom
@@ -83,6 +91,27 @@ def leading(tokens, convert):
     return out
 
 
+def runs(tokens, convert):
+    """Groups of tokens that convert and stand next to each other: 'a 1 2 b 3' -> [[1, 2], [3]]."""
+    groups, current = [], []
+    for token in tokens:
+        value = convert(token)
+        if value is None:
+            if current:
+                groups.append(current)
+            current = []
+        else:
+            current.append(value)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def to_year(token):
+    """'2025' -> '2025', anything else -> None."""
+    return token if YEAR.fullmatch(token) else None
+
+
 def from_management_report(path):
     """Every 'Capital Expenditures' row, matched with the period labels of the table header above it."""
     records = []
@@ -100,71 +129,138 @@ def from_management_report(path):
                     values = leading(line[len("Capital Expenditures"):].split(), to_number)
                     for label, value in zip(labels, values):
                         records.append({"period": label, "currency": currency, "value": value,
-                                        "source": f"{name} p{page_no}"})
+                                        "complete": True, "source": f"{name} p{page_no}"})
     return records
 
 
+def read_capex_table(lines):
+    """Read the capex table from the lines under its heading.
+
+    Every row has the total over all years, then one number per year (NT$ thousands).
+    - 2013 and later reports: this year and last year, and a 'Total' row.
+    - 2007 to 2011 reports: four years. The 2011 report has 'Others' and 'Total' rows; the 2007 and
+      2009 reports only list production equipment and R&D equipment, so adding them up leaves out
+      'Others' (0.5% to 1.2% of the total in 2008-2011).
+    Returns {year: NT$ thousands} and whether the numbers are complete.
+    """
+    years, rows = [], {}
+    for line in lines:
+        tokens = line.split()
+        year_groups = [g for g in runs(tokens, to_year) if len(g) >= 2]
+        if not years and year_groups:             # the column header, e.g. "2025 2024" or "2008 2009 2010 2011"
+            years = year_groups[0]
+            continue
+        label = ROW.match(line)
+        if not (years and label):
+            continue
+        groups = [g for g in runs(tokens, to_number) if len(g) >= len(years) + 1]
+        if not groups:
+            continue
+        values = groups[0][:len(years) + 1]
+        if abs(values[0] - sum(values[1:])) > len(years):
+            continue                              # does not add up: not a row of this table
+        rows[label.group(1)] = dict(zip(years, values[1:]))
+        if label.group(1) == "Total":
+            break
+    if "Total" in rows:
+        return rows["Total"], True
+    if rows:
+        return {y: sum(row[y] for row in rows.values()) for y in years}, "Others" in rows
+    return {}, False
+
+
+def heading_half(page):
+    """On a two-page spread, the half (left, right) that holds the capex heading; None otherwise.
+
+    Many annual reports put two pages side by side, so a line can run from the table into the other
+    page ("... 285,585,579 Industry"). Reading only the half with the table keeps the rows clean.
+    """
+    rect = page.rect
+    if rect.width <= rect.height:
+        return None
+    words = page.get_text("words")
+    for first, second, third in zip(words, words[1:], words[2:]):
+        if first[4] == "Major" and second[4] == "Capital" and third[4].startswith("Expenditure"):
+            middle = rect.x0 + rect.width / 2
+            return (rect.x0, middle) if first[0] < middle else (middle, rect.x1)
+    return None
+
+
 def from_annual_report(path):
-    """This year's and last year's capex (NT$ billions), and the capacity added, from an annual report."""
+    """Capex by year (NT$ billions) and the capacity added, from an annual report."""
     records, added = [], []
     name = os.path.basename(path)
     with pymupdf.open(path) as doc:
         for page_no, page in enumerate(doc, start=1):
-            lines = page_lines(page)
+            text = " ".join(page.get_text().split())
+            if "Capital Expenditure" not in text and "capacity increased" not in text:
+                continue                         # most pages have neither; skip them quickly
+            lines = page_lines(page, x_range=heading_half(page))
             for match in CAPACITY.finditer(" ".join(lines)):
                 added.append({"period": match.group(2), "capacity_added_m": float(match.group(1)),
                               "source": f"{name} p{page_no}"})
             for i, line in enumerate(lines):
-                if "Major Capital Expenditures" not in line:
+                if "Major Capital Expenditure" not in line:
                     continue
-                years, per_billion = [], None
-                for below in lines[i + 1:i + 20]:
-                    if "NT$ thousands" in below:
-                        per_billion = 1e6
-                    first_years = leading(below.split(), lambda t: t if YEAR.fullmatch(t) else None)
-                    if len(first_years) == 2:            # the "2025 2024" column header
-                        years = first_years
-                    if below.startswith("Total") and years and per_billion:
-                        values = leading(below.split()[1:], to_number)   # two-year total, this year, last year
-                        if abs(values[0] - sum(values[1:3])) > 1:
-                            raise ValueError(f"{name} p{page_no}: total {values[0]} is not the sum of {values[1:3]}")
-                        for year, value in zip(years, values[1:3]):
-                            records.append({"period": year, "currency": "NT", "value": value / per_billion,
-                                            "source": f"{name} p{page_no}"})
-                        break
+                below = lines[i + 1:i + 30]
+                if not any("NT$ thousands" in b for b in below):
+                    continue
+                by_year, complete = read_capex_table(below)
+                for year, value in by_year.items():
+                    records.append({"period": year, "currency": "NT", "value": value / 1e6,
+                                    "complete": complete, "source": f"{name} p{page_no}"})
+                if by_year:
+                    break                        # the heading often appears twice; read the table once
     return records, added
+
+
+def is_pdf(path):
+    """A real PDF starts with '%PDF'. A failed download is often a small web page saved under a .pdf name."""
+    with open(path, "rb") as f:
+        return f.read(4) == b"%PDF"
 
 
 def collect(raw_dir):
     """Read every management report and annual report in raw_dir."""
-    records, added, unreadable = [], [], []
+    records, added, unreadable, not_pdf = [], [], [], []
     for path in sorted(glob.glob(os.path.join(raw_dir, "tsmc_*_management_report.pdf"))):
+        if not is_pdf(path):
+            not_pdf.append(os.path.basename(path))
+            continue
         found = from_management_report(path)
         records += found
         if not found:
             unreadable.append(os.path.basename(path))
     for path in sorted(glob.glob(os.path.join(raw_dir, "tsmc_*_annual_report.pdf"))):
+        if not is_pdf(path):
+            not_pdf.append(os.path.basename(path))
+            continue
         found, capacity = from_annual_report(path)
         records += found
         added += capacity
         if not found:
             unreadable.append(os.path.basename(path))
-    return pd.DataFrame(records), pd.DataFrame(added), unreadable
+    return pd.DataFrame(records), pd.DataFrame(added), unreadable, not_pdf
 
 
 def disagreements(records):
     """Periods reported in several places with numbers that differ by more than rounding."""
-    spread = records.groupby(["period", "currency"])["value"].agg(["min", "max", "count"])
+    spread = records.groupby(["period", "currency", "complete"])["value"].agg(["min", "max", "count"])
     spread["diff"] = spread["max"] - spread["min"]
     return spread[spread["diff"] > 0.011]
 
 
 def build_tables(records, added):
     """One row per quarter and one row per year; NT$ and US$ side by side, with where each came from."""
+    # A year can come from a full table and from a partial one (no 'Others' row): keep the full one.
+    has_full = records.groupby(["period", "currency"])["complete"].transform("any")
+    records = records[records["complete"] | ~has_full]
     values = records.groupby(["period", "currency"])["value"].mean().round(2).unstack("currency")
     values = values.rename(columns={"NT": "capex_ntd_bn", "US": "capex_usd_bn"})
     sources = records.groupby("period")["source"].agg(lambda s: "; ".join(sorted(set(s))))
     table = values.join(sources.rename("sources"))
+    complete = records.groupby("period")["complete"].all()
+    table["note"] = complete.map({True: "", False: "production + R&D only (no Others row)"})
 
     is_quarter = table.index.str.contains("Q")
     quarterly = table[is_quarter].copy()
@@ -175,7 +271,7 @@ def build_tables(records, added):
         capacity.index = capacity.index.astype(int)
         annual = annual.join(capacity, how="outer")
     quarterly.index.name, annual.index.name = "quarter", "year"
-    order = ["capex_ntd_bn", "capex_usd_bn", "capacity_added_m", "sources"]
+    order = ["capex_ntd_bn", "capex_usd_bn", "capacity_added_m", "note", "sources"]
     return (quarterly.sort_index()[[c for c in order if c in quarterly]],
             annual.sort_index()[[c for c in order if c in annual]])
 
@@ -204,9 +300,11 @@ def reports_to_download(missing):
 
 
 def main():
-    records, added, unreadable = collect(RAW_DIR)
+    records, added, unreadable, not_pdf = collect(RAW_DIR)
     files = records["source"].str.split(" p").str[0].nunique()
     print(f"讀到 {files} 份報告、{len(records)} 個資本支出數字")
+    if not_pdf:
+        print("  這些檔案不是 PDF，可能是下載失敗存成了網頁，要重新下載：", "、".join(not_pdf))
     if unreadable:
         print("  這些檔案找不到資本支出表，格式可能不一樣：", "、".join(unreadable))
 
@@ -217,9 +315,13 @@ def main():
 
     quarterly, annual = build_tables(records, added)
     print("\n每季資本支出（十億台幣、十億美元）")
-    print(quarterly.drop(columns="sources").to_string())
+    print(quarterly.drop(columns=["sources", "note"]).to_string())
     print("\n每年資本支出（十億台幣、十億美元）；capacity_added_m = 年報說當年增加的產能（百萬片，約當 12 吋）")
-    print(annual.drop(columns="sources").to_string())
+    print(annual.drop(columns=["sources", "note"]).to_string())
+    partial = [str(y) for y in annual.index[annual["note"].fillna("") != ""]]
+    if partial:
+        print(f"  {partial[0]}–{partial[-1]} 年：那幾年的年報只列生產設備和研發設備，沒有「其他」那一列，"
+              "數字會略少一點（2008–2011 年「其他」約占 0.5%–1.2%）")
 
     sums = check_year_sums(quarterly, annual)
     if len(sums):
