@@ -1,4 +1,4 @@
-"""Rolling backtest of the three baseline forecasts (planning AI, step 4).
+"""Rolling backtest of the four baseline forecasts (planning AI, step 4).
 
 Stand at the end of a quarter, keep only the months that were known by then,
 forecast the next quarter with each method, and write down what actually happened.
@@ -20,18 +20,19 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.ticker import StrMethodFormatter
 
-from baseline import HORIZON, TREND_WINDOW, future_months, load, moving_average, seasonal_naive, trend_seasonal
-from plot_revenue import GREY, TEXT, style
+from baseline import (HORIZON, TREND_WINDOW, future_months, load, moving_average, seasonal_growth,
+                      seasonal_naive, trend_seasonal)
+from plot_revenue import BLUE, GREY, TEXT, style
 
 OUT_PATH = "data/processed/backtest_quarterly.csv"
 FIG_PATH = "figures/backtest_actual_vs_forecast.png"
-MODELS = {"去年同期": seasonal_naive, "近三個月平均": moving_average, "趨勢加季節": trend_seasonal}
+MODELS = {"去年同期": seasonal_naive, "近三個月平均": moving_average, "趨勢加季節": trend_seasonal,
+          "去年同期加成長": seasonal_growth}
 RECENT = 20  # the last 5 years = 20 quarters
 
 # The chart uses English (matplotlib's default font has no Chinese characters).
 LABELS = {"去年同期": "Same quarter last year", "近三個月平均": "Last 3 months' average",
-          "趨勢加季節": "Trend + seasonal regression"}
-COLORS = {"去年同期": "#257de0", "近三個月平均": "#f47230", "趨勢加季節": "#00b894"}
+          "趨勢加季節": "Trend + seasonal regression", "去年同期加成長": "Same quarter last year × latest growth"}
 
 
 def forecast_origins(revenue):
@@ -87,14 +88,14 @@ def summarize(table, recent=RECENT):
 
 
 def plot(table, summary, path=FIG_PATH):
-    """Three small charts, one per method: actual quarterly revenue against that method's forecast."""
+    """One small chart per method: actual quarterly revenue (black) against that method's forecast (blue)."""
     dates = table.index.to_timestamp()      # quarter -> its first day, for the x-axis
     actual = table["實際"] / 1000           # NT$ billions
-    fig, axes = plt.subplots(len(MODELS), 1, figsize=(10, 9), sharex=True, sharey=True)
+    fig, axes = plt.subplots(len(MODELS), 1, figsize=(10, 2.5 * len(MODELS) + 1.5), sharex=True, sharey=True)
 
     for ax, name in zip(axes, MODELS):
         forecast = table[name] / 1000
-        lines = [("Actual", actual, TEXT), ("Forecast", forecast, COLORS[name])]
+        lines = [("Actual", actual, TEXT), ("Forecast", forecast, BLUE)]
         for label, values, color in lines:
             ax.plot(dates, values, color=color, linewidth=1.6)
             ax.plot(dates[-1], values.iloc[-1], "o", color=color, markersize=4.5)

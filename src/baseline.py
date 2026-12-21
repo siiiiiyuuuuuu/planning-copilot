@@ -1,11 +1,13 @@
-"""Three baseline forecasts for TSMC monthly revenue (planning AI, step 4).
+"""Four baseline forecasts for TSMC monthly revenue (planning AI, step 4).
 
 - 去年同期 (seasonal naive): each future month = the same month last year.
 - 近三個月平均 (3-month moving average): each future month = average of the last 3 months.
 - 趨勢加季節 (trend + seasonal regression): fit log revenue on a time trend and
   month-of-year dummies over the last 5 years, then extend the fitted line.
+- 去年同期加成長 (seasonal naive with growth): the same month last year, scaled by
+  how much the latest 3 months grew over the same 3 months a year earlier.
 
-All three functions only look at `history`, i.e. what was known at the forecast date.
+All four functions only look at `history`, i.e. what was known at the forecast date.
 The rolling backtest (next step) will call them again and again, one quarter at a time.
 """
 import numpy as np
@@ -65,10 +67,24 @@ def trend_seasonal(history, horizon=HORIZON, window=TREND_WINDOW):
     return pd.Series(forecast, index=months, name="趨勢加季節")
 
 
+def seasonal_growth(history, horizon=HORIZON, window=WINDOW):
+    """去年同期加成長: the same months last year, scaled by the latest year-over-year growth.
+
+    Growth = the last 3 months / the same 3 months one year earlier. For the quarter total
+    this is the same as: last quarter x (last year's change from that quarter to the next),
+    so it keeps last year's seasonal pattern but starts from today's level.
+    """
+    recent = history.iloc[-window:]                                # the last 3 months
+    year_before = history[recent.index - pd.DateOffset(years=1)]   # the same 3 months one year earlier
+    growth = recent.sum() / year_before.sum()
+    return (seasonal_naive(history, horizon) * growth).rename("去年同期加成長")
+
+
 def forecast_table(revenue, origin):
-    """Stand at `origin`, forecast the next quarter with all three methods, add actuals if known."""
+    """Stand at `origin`, forecast the next quarter with all four methods, add actuals if known."""
     history = revenue[:origin]
-    table = pd.concat([seasonal_naive(history), moving_average(history), trend_seasonal(history)], axis=1)
+    table = pd.concat([seasonal_naive(history), moving_average(history), trend_seasonal(history),
+                       seasonal_growth(history)], axis=1)
     table["實際"] = revenue.reindex(table.index)
     return table
 
