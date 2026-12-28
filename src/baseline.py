@@ -1,4 +1,4 @@
-"""Four baseline forecasts for TSMC monthly revenue (planning AI, step 4).
+"""Baseline forecasts for TSMC monthly revenue (planning AI, step 4).
 
 - 去年同期 (seasonal naive): each future month = the same month last year.
 - 近三個月平均 (3-month moving average): each future month = average of the last 3 months.
@@ -6,9 +6,10 @@
   month-of-year dummies over the last 5 years, then extend the fitted line.
 - 去年同期加成長 (seasonal naive with growth): the same month last year, scaled by
   how much the latest 3 months grew over the same 3 months a year earlier.
+- 兩者平均 (combination): the average of 去年同期加成長 and 近三個月平均.
 
-All four functions only look at `history`, i.e. what was known at the forecast date.
-The rolling backtest (next step) will call them again and again, one quarter at a time.
+All functions only look at `history`, i.e. what was known at the forecast date.
+The rolling backtest (backtest.py) calls them again and again, one quarter at a time.
 """
 import numpy as np
 import pandas as pd
@@ -80,11 +81,21 @@ def seasonal_growth(history, horizon=HORIZON, window=WINDOW):
     return (seasonal_naive(history, horizon) * growth).rename("去年同期加成長")
 
 
+def combined(history, horizon=HORIZON):
+    """兩者平均: the average of 去年同期加成長 and 近三個月平均, month by month.
+
+    When the two methods miss in opposite directions, the misses partly cancel. When both miss the
+    same way (both only look backwards, so both run low when demand speeds up), averaging can't help.
+    """
+    both = pd.concat([seasonal_growth(history, horizon), moving_average(history, horizon)], axis=1)
+    return both.mean(axis=1).rename("兩者平均")
+
+
 def forecast_table(revenue, origin):
-    """Stand at `origin`, forecast the next quarter with all four methods, add actuals if known."""
+    """Stand at `origin`, forecast the next quarter with every method, add actuals if known."""
     history = revenue[:origin]
     table = pd.concat([seasonal_naive(history), moving_average(history), trend_seasonal(history),
-                       seasonal_growth(history)], axis=1)
+                       seasonal_growth(history), combined(history)], axis=1)
     table["實際"] = revenue.reindex(table.index)
     return table
 
@@ -93,9 +104,10 @@ def main():
     revenue = load()
     print(f"資料：{revenue.index[0]:%Y-%m} 到 {revenue.index[-1]:%Y-%m}，共 {len(revenue)} 個月")
 
-    for origin in ["2026-06-01", "2026-09-01"]:
-        table = forecast_table(revenue, pd.Timestamp(origin))
-        print(f"\n站在 {origin[:7]} 底，預測接下來三個月（單位：十億台幣）")
+    quarter_ends = revenue.index[revenue.index.month % 3 == 0]   # Mar, Jun, Sep, Dec
+    for origin in quarter_ends[-2:]:   # the last two quarter-ends with data: one checkable, one ahead
+        table = forecast_table(revenue, origin)
+        print(f"\n站在 {origin:%Y-%m} 底，預測接下來三個月（單位：十億台幣）")
         shown = (table / 1000).round(1)
         shown.index = shown.index.strftime("%Y-%m")
         print(shown.to_string())

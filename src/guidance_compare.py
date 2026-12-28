@@ -4,7 +4,7 @@ At each earnings call TSMC guides next quarter's revenue. For every guided quart
 three numbers side by side, all in NT$ billions:
 - Guidance: the revenue range given at the call (US$ billions) times the exchange rate the guidance
   assumes, so it can sit next to monthly revenue, which TSMC reports in NT$.
-- Model: step 4's best method, 去年同期加成長 (same quarter last year x latest growth). It stands at
+- Model: step 4's main method, 去年同期加成長 (same quarter last year x latest growth). It stands at
   the end of the previous quarter and uses only the monthly revenue reported by then, the same
   information cut-off as the backtest.
 - Actual: the quarter's three monthly revenue reports added up, once all three are out.
@@ -33,7 +33,7 @@ from plot_revenue import BLUE, GREY, TEXT, style
 GUIDANCE_PATH = "data/processed/tsmc_guidance.csv"
 OUT_PATH = "data/processed/tsmc_guidance_vs_model.csv"
 FIG_PATH = "figures/guidance_vs_model.png"
-MODEL_NAME = "去年同期加成長"  # the method with the smallest out-of-sample miss in step 4
+MODEL_NAME = "去年同期加成長"  # step 4's main method: nearly unbiased in the backtest (see backtest.py)
 ORANGE = "#f47230"           # the model's color; guidance is BLUE and the actual is TEXT (near black)
 
 

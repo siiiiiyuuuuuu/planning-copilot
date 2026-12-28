@@ -6,12 +6,17 @@ Step 5 saved each node's share of TSMC's wafer revenue per quarter. This script:
    quarter's shares are first rescaled to add up to exactly 100%.
 3. Puts the mature nodes (40nm and above) into one group: for a node with a 1-2% share, rounding
    alone can move its revenue by a quarter or more.
-4. Forecasts every group's next quarter with step 4's methods worked on quarters, and backtests them
-   over the last 12 quarters:
-   - 去年同期加成長: same quarter last year x (last quarter / the same quarter a year before it)
-   - 去年同期: same quarter last year
-   - 上一季: last quarter (step 4's 3-month average, added up over a quarter)
-   A group with no revenue a year earlier (2nm today) has no 去年同期, so its forecast falls back to 上一季.
+4. Forecasts every group's next quarter and backtests four methods over the last 12 quarters:
+   - 上一季: last quarter (step 4's 3-month average, added up over a quarter). This is the main
+     forecast: a node's revenue moves little from one quarter to the next, so this simplest guess
+     missed least for most groups.
+   - 由上而下: next quarter's total-revenue forecast (去年同期加成長, step 4's main method) x the
+     group's share of last quarter. Shown next to the main forecast: for a node whose share is still
+     rising, 上一季 runs low because it leaves out growth.
+   - 去年同期加成長: same quarter last year x (last quarter / the same quarter a year before it).
+     Step 4's main method for total revenue, but per node it copies last year's change and multiplies
+     three rounded numbers, so it missed more.
+   - 去年同期: same quarter last year.
 
 Two cautions, printed with the results:
 - The shares are of WAFER revenue, but the monthly figure is TOTAL revenue, which also includes
@@ -40,7 +45,7 @@ import pandas as pd
 from matplotlib.ticker import StrMethodFormatter
 
 from baseline import load
-from plot_revenue import GREY, TEXT, style
+from plot_revenue import BLUE, GREY, TEXT, style
 
 SHARE_PATH = "data/processed/tsmc_node_share_quarterly.csv"
 REVENUE_OUT = "data/processed/tsmc_node_revenue_quarterly.csv"
@@ -65,7 +70,7 @@ GROUPS = {
 ADVANCED = ["2nm", "3nm", "5nm", "7nm"]   # 7nm and below
 NAMES_ZH = {"10nm/20nm": "10、20nm", "40nm+": "40nm以上"}               # console names
 LABELS = {"10nm/20nm": "10nm and 20nm", "40nm+": "40nm and above"}     # chart names (English)
-MAIN = "去年同期加成長"
+MAIN = "上一季"   # the main forecast for every node group (see the docstring)
 
 
 def quarterly_revenue(monthly):
@@ -117,11 +122,31 @@ def q_last_quarter(history):
     return history.iloc[-1]
 
 
-METHODS = {"去年同期加成長": q_seasonal_growth, "去年同期": q_same_quarter_last_year,
-           "上一季": q_last_quarter}
+def q_top_down(history, total_history):
+    """由上而下: next quarter's total-revenue forecast x this group's share of last quarter.
+
+    The total forecast is 去年同期加成長 on total revenue (step 4's main method). The share stays
+    where it was last quarter, so every group grows at the company's pace.
+    """
+    total_forecast = q_seasonal_growth(total_history)
+    return total_forecast * history.iloc[-1] / total_history.iloc[-1]
 
 
-def backtest(series, quarters=BACKTEST_QUARTERS):
+# Methods that need only the group's own past quarters. 由上而下 also needs total revenue, so
+# forecasts() adds it separately.
+NODE_METHODS = {"上一季": q_last_quarter, "去年同期加成長": q_seasonal_growth,
+                "去年同期": q_same_quarter_last_year}
+METHODS = [*NODE_METHODS, "由上而下"]
+
+
+def forecasts(history, total_history):
+    """Every method's forecast for the quarter right after `history`."""
+    values = {name: method(history) for name, method in NODE_METHODS.items()}
+    values["由上而下"] = q_top_down(history, total_history)
+    return values
+
+
+def backtest(series, total, quarters=BACKTEST_QUARTERS):
     """Forecast each of the last `quarters` quarters from the quarters before it.
 
     Returns one row per quarter with each method's miss (forecast / actual - 1). Quarters where a
@@ -130,34 +155,38 @@ def backtest(series, quarters=BACKTEST_QUARTERS):
     """
     rows = []
     for target in series.index[-quarters:]:
-        history = series[:target - 1]   # only the quarters reported before the target
+        before = target - 1   # only the quarters reported before the target
+        values = forecasts(series[:before], total[:before])
         actual = series[target]
-        forecasts = {name: method(history) for name, method in METHODS.items()}
-        if actual <= 0 or any(pd.isna(value) for value in forecasts.values()):
+        if actual <= 0 or any(pd.isna(value) for value in values.values()):
             continue
-        rows.append({"季度": target, **{name: value / actual - 1 for name, value in forecasts.items()}})
+        rows.append({"季度": target, **{name: value / actual - 1 for name, value in values.items()}})
     return pd.DataFrame(rows, columns=["季度", *METHODS]).set_index("季度")
 
 
-def next_quarter(revenue):
-    """Each group's forecast for the quarter after the last one, the method used and its backtest."""
+def next_quarter(revenue, total):
+    """Each group's forecasts for the quarter after the last one, and every method's backtest misses.
+
+    Returns the target quarter, one row per group, and all groups' backtest misses stacked together.
+    """
     target = revenue.index[-1] + 1
-    rows = []
+    rows, all_misses = [], {}
     for name in revenue.columns:
         series = revenue[name]
         if series.iloc[-1] <= 0:   # no revenue now (10nm, 20nm): nothing to forecast
             continue
-        forecast, method = q_seasonal_growth(series), MAIN
-        if pd.isna(forecast):
-            forecast, method = q_last_quarter(series), "上一季（沒有去年同期）"
-        misses = backtest(series)
-        row = {"製程": name, "上一季營收": series.iloc[-1], "預測": forecast, "預測方法": method,
-               "比上一季": forecast / series.iloc[-1] - 1, "回測季數": len(misses)}
+        values = forecasts(series, total)
+        misses = backtest(series, total)
+        all_misses[name] = misses
+        row = {"製程": name, "預測": values[MAIN], "預測方法": MAIN, "由上而下": values["由上而下"],
+               "去年同期加成長": values["去年同期加成長"], "回測季數": len(misses)}
         for m in METHODS:
             row[m + "平均誤差幅度"] = misses[m].abs().mean() if len(misses) else np.nan
-        row[MAIN + "平均偏差"] = misses[MAIN].mean() if len(misses) else np.nan
+        for m in [MAIN, "由上而下"]:
+            row[m + "平均偏差"] = misses[m].mean() if len(misses) else np.nan
         rows.append(row)
-    return target, pd.DataFrame(rows).set_index("製程")
+    stacked = pd.concat(all_misses, names=["製程", "季度"])
+    return target, pd.DataFrame(rows).set_index("製程"), stacked
 
 
 def year_on_year(revenue):
@@ -171,10 +200,11 @@ def year_on_year(revenue):
 
 
 def plot(revenue, forecast, target, yoy, path=FIG_PATH):
-    """One small chart per node group: quarterly revenue (black) and the next quarter's forecast (orange)."""
+    """One small chart per node group: quarterly revenue (black), the main forecast (orange dot)
+    and the top-down forecast (blue ring)."""
     groups = list(forecast.index)
     nrows = int(np.ceil(len(groups) / 2))
-    fig, axes = plt.subplots(nrows, 2, figsize=(11, 2.9 * nrows + 1.6), sharex=True)
+    fig, axes = plt.subplots(nrows, 2, figsize=(11, 2.9 * nrows + 1.8), sharex=True)
     axes = axes.flatten()
     shown = revenue.loc[CHART_START:]
     dates = shown.index.to_timestamp()
@@ -183,16 +213,25 @@ def plot(revenue, forecast, target, yoy, path=FIG_PATH):
 
     for ax, name in zip(axes, groups):
         values = shown[name]
-        value = forecast.loc[name, "預測"]
+        main, top_down = forecast.loc[name, "預測"], forecast.loc[name, "由上而下"]
         ax.plot(dates, values, color=TEXT, linewidth=1.6)
-        ax.plot([dates[-1], next_date], [values.iloc[-1], value], color=ORANGE, linewidth=1.2, linestyle="--")
-        ax.plot(next_date, value, "o", color=ORANGE, markersize=6)
-        ax.annotate(f"{value:,.0f}", xy=(next_date, value), xytext=(6, 0), textcoords="offset points",
+        ax.plot([dates[-1], next_date], [values.iloc[-1], main], color=ORANGE, linewidth=1.2, linestyle="--")
+        ax.plot(next_date, top_down, "o", markerfacecolor="none", markeredgecolor=BLUE,
+                markeredgewidth=1.5, markersize=9)
+        ax.plot(next_date, main, "o", color=ORANGE, markersize=6)
+        # Values to the right of the markers: the higher one a little up, the lower one a little
+        # down, so the two labels don't overlap when the forecasts are close.
+        shift = 7 if top_down >= main else -7
+        ax.annotate(f"{main:,.0f}", xy=(next_date, main), xytext=(9, -shift), textcoords="offset points",
                     va="center", fontsize=9, color=TEXT, annotation_clip=False)
-        miss, naive = forecast.loc[name, MAIN + "平均誤差幅度"], forecast.loc[name, "上一季平均誤差幅度"]
+        ax.annotate(f"{top_down:,.0f}", xy=(next_date, top_down), xytext=(9, shift),
+                    textcoords="offset points", va="center", fontsize=9, color=GREY, annotation_clip=False)
         n = forecast.loc[name, "回測季數"]
-        detail = (f"Backtest miss over {n} quarters: {miss:.0%} (last quarter alone: {naive:.0%})"
-                  if pd.notna(miss) else "Too new to backtest; forecast = last quarter")
+        if n:
+            last_q, top = forecast.loc[name, MAIN + "平均誤差幅度"], forecast.loc[name, "由上而下平均誤差幅度"]
+            detail = f"Backtest miss over {n} quarters: last quarter {last_q:.0%}, top-down {top:.0%}"
+        else:
+            detail = "Too new to backtest"
         share = yoy.loc[name, "最新佔比"]
         ax.set_title(f"{LABELS.get(name, name)}: {share:.0%} of {last} revenue\n{detail}",
                      loc="left", fontsize=9.5, color=TEXT)
@@ -208,14 +247,16 @@ def plot(revenue, forecast, target, yoy, path=FIG_PATH):
     direction = "up" if now > before else "down" if now < before else "unchanged"
     fig.suptitle(f"TSMC revenue by node: 7nm and below made up {now:.0%} in {last}, "
                  f"{direction} from {before:.0%} a year earlier", x=0.01, ha="left", fontsize=13, color=TEXT)
-    fig.text(0.01, 0.958, f"NT$ billions. Black line: quarterly revenue (total revenue × node share). "
-             f"Orange dot: forecast for {target}, same quarter last year × latest growth.", fontsize=9, color=GREY)
+    fig.text(0.01, 0.962,
+             "NT$ billions. Black line: quarterly revenue (total revenue × node share).\n"
+             f"Forecasts for {target}: orange dot = last quarter (the main forecast); blue ring = top-down "
+             "(total-revenue forecast × last quarter's share).", va="top", fontsize=9, color=GREY)
     fig.text(0.01, 0.01,
              "TSMC gives node shares of wafer revenue, rounded to whole percents; total revenue also includes "
              "non-wafer items, so node revenue is somewhat overstated.\nEach panel has its own scale. "
-             f"Backtest: the last {BACKTEST_QUARTERS} quarters; 'last quarter alone' means forecasting each quarter "
-             "with the one before it.", fontsize=8, color=GREY)
-    fig.tight_layout(rect=(0, 0.04, 1, 0.945))
+             f"Backtest: the last {BACKTEST_QUARTERS} quarters, each forecast made only from the quarters before it.",
+             fontsize=8, color=GREY)
+    fig.tight_layout(rect=(0, 0.04, 1, 0.93))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fig.savefig(path, dpi=150, facecolor="white")
     plt.close(fig)
@@ -232,7 +273,7 @@ def main():
     revenue = node_revenue(total, load_shares())
     if not np.allclose(revenue.sum(axis=1), total.loc[revenue.index]):
         raise ValueError("Node revenue does not add up to total revenue.")
-    target, forecast = next_quarter(revenue)
+    target, forecast, misses = next_quarter(revenue, total.loc[revenue.index])
     last, year_ago, yoy = year_on_year(revenue)
 
     os.makedirs(os.path.dirname(REVENUE_OUT), exist_ok=True)
@@ -260,34 +301,42 @@ def main():
           f"營收{yoy.loc['40nm+', '年增']:+.0%}")
 
     print(f"\n回測：最近 {BACKTEST_QUARTERS} 季，每一季都只用之前的季度預測（平均誤差幅度 = |預測 ÷ 實際 − 1| 的平均）")
-    columns = ["回測季數", *[m + "平均誤差幅度" for m in METHODS], MAIN + "平均偏差"]
+    columns = ["回測季數", *[m + "平均誤差幅度" for m in METHODS], MAIN + "平均偏差", "由上而下平均偏差"]
     view = forecast[columns].copy()
     view.index = zh(view.index)
     percent, signed = "{:.0%}".format, "{:+.0%}".format
-    print(view.to_string(formatters={**{m + "平均誤差幅度": percent for m in METHODS}, MAIN + "平均偏差": signed},
-                         na_rep="—"))
-    tested = forecast[forecast["回測季數"] > 0]
-    naive_better = (tested["上一季平均誤差幅度"] < tested[MAIN + "平均誤差幅度"]).sum()
-    print(f"有回測的 {len(tested)} 個製程裡，有 {naive_better} 個是「上一季」比{MAIN}準。"
-          "可能的原因：各製程的佔比每季都在移動（客戶往新製程搬），去年的季節變化不一定重演；")
-    print(f"而且{MAIN}要用三季的數字相乘除，佔比四捨五入的誤差會被放大。下表的「上一季營收」就是「上一季」方法的預測")
+    print(view.to_string(formatters={**{m + "平均誤差幅度": percent for m in METHODS},
+                                     MAIN + "平均偏差": signed, "由上而下平均偏差": signed}, na_rep="—"))
+    pooled = misses.abs().mean()
+    print(f"全部製程一起算（{len(misses)} 個製程季度）："
+          + "、".join(f"{m} {pooled[m]:.1%}" for m in METHODS))
+    print(f"所以主要預測用「{MAIN}」：各製程的營收一季和一季之間變化不大，最簡單的猜法反而最準。")
+    print("「去年同期加成長」在總營收是主要方法，拆到各製程卻比較差：它照抄去年同一時間的變化，")
+    print("而且要用三季的數字相乘除，佔比四捨五入的誤差會被放大。")
 
-    print(f"\n{target} 的預測（十億台幣；預測方法是{MAIN}，沒有去年同期的製程用上一季）")
-    view = forecast[["上一季營收", "預測", "比上一季", "預測方法"]].copy()
+    print(f"\n{target} 的預測（十億台幣）")
+    view = forecast[["預測", "由上而下", "去年同期加成長"]].copy()
+    view.columns = ["上一季（主要）", "由上而下（參考）", "去年同期加成長"]
+    view["一年前佔比"] = yoy.loc[forecast.index, "一年前佔比"]
+    view["最新佔比"] = yoy.loc[forecast.index, "最新佔比"]
     view.index = zh(view.index)
-    print(view.to_string(formatters={"上一季營收": "{:,.1f}".format, "預測": "{:,.1f}".format,
-                                     "比上一季": signed}))
+    number = "{:,.1f}".format
+    print(view.to_string(formatters={"上一季（主要）": number, "由上而下（參考）": number,
+                                     "去年同期加成長": number, "一年前佔比": percent, "最新佔比": percent},
+                         na_rep="—"))
+    rising = [g for g in forecast.index if yoy.loc[g, "最新佔比"] > yoy.loc[g, "一年前佔比"]]
+    if rising:
+        print(f"{'、'.join(zh(rising))} 的佔比比一年前高，還在成長；「上一季」沒把成長算進去，很可能偏低，"
+              "這幾個可以參考「由上而下」")
     whole = q_seasonal_growth(total.loc[:last])
-    bottom_up = forecast["預測"].sum()
-    print(f"各製程預測加總 {bottom_up:,.1f}；直接預測總營收（同一個方法）{whole:,.1f}，差 {bottom_up / whole - 1:+.1%}")
+    print(f"加總：上一季 {forecast['預測'].sum():,.1f}（等於假設總營收不變）；"
+          f"由上而下 {forecast['由上而下'].sum():,.1f}（等於總營收的預測 {whole:,.1f}）")
 
     print("\n要注意：")
     print("  1. 佔比是佔「晶圓營收」，乘的是「總營收」（還包含先進封裝、光罩等），所以各製程營收會偏高一些；")
     print("     看的重點是製程之間的比例和成長")
     print("  2. 台積電的佔比四捨五入到整數 %，小製程的誤差很大，所以 40nm 以上合成一組")
-    new = forecast.index[forecast["預測方法"] != MAIN]
-    if len(new):
-        print(f"  3. {'、'.join(zh(new))} 還沒有去年同期，先用上一季當預測；正在爬坡的製程，這樣很可能偏低")
+    print("  3. 回測只有 8 到 12 季，換一段時間，哪個方法比較準可能會不一樣")
     print("  4. 這裡算的是營收，不是片數；換成片數是下一步")
 
     print(f"\nSaved: {REVENUE_OUT}")

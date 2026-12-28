@@ -1,10 +1,14 @@
-"""Rolling backtest of the four baseline forecasts (planning AI, step 4).
+"""Rolling backtest of the baseline forecasts (planning AI, step 4).
 
 Stand at the end of a quarter, keep only the months that were known by then,
 forecast the next quarter with each method, and write down what actually happened.
 Then move forward one quarter and do it again, up to the latest quarter whose
 three months have all been reported. Finally, measure how far off each method was
 and draw actual vs. forecast.
+
+The later steps use one method, MAIN (去年同期加成長). 兩者平均 misses a little less on average but
+runs low over the years, while MAIN is nearly unbiased; in capacity planning, a forecast that keeps
+running low is the costlier mistake. The note printed at the end shows both numbers.
 
 Input : data/processed/tsmc_monthly_revenue.csv
 Output: data/processed/backtest_quarterly.csv  (one row per forecast quarter, NT$ million, with errors)
@@ -20,19 +24,21 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.ticker import StrMethodFormatter
 
-from baseline import (HORIZON, TREND_WINDOW, future_months, load, moving_average, seasonal_growth,
-                      seasonal_naive, trend_seasonal)
+from baseline import (HORIZON, TREND_WINDOW, combined, future_months, load, moving_average,
+                      seasonal_growth, seasonal_naive, trend_seasonal)
 from plot_revenue import BLUE, GREY, TEXT, style
 
 OUT_PATH = "data/processed/backtest_quarterly.csv"
 FIG_PATH = "figures/backtest_actual_vs_forecast.png"
 MODELS = {"去年同期": seasonal_naive, "近三個月平均": moving_average, "趨勢加季節": trend_seasonal,
-          "去年同期加成長": seasonal_growth}
+          "去年同期加成長": seasonal_growth, "兩者平均": combined}
 RECENT = 20  # the last 5 years = 20 quarters
+MAIN = "去年同期加成長"   # the method the later steps use (see the note printed at the end)
 
 # The chart uses English (matplotlib's default font has no Chinese characters).
 LABELS = {"去年同期": "Same quarter last year", "近三個月平均": "Last 3 months' average",
-          "趨勢加季節": "Trend + seasonal regression", "去年同期加成長": "Same quarter last year × latest growth"}
+          "趨勢加季節": "Trend + seasonal regression", "去年同期加成長": "Same quarter last year × latest growth",
+          "兩者平均": "Average of the 3-month average and last year × growth"}
 
 
 def forecast_origins(revenue):
@@ -141,6 +147,14 @@ def main():
     signed = "{:+.1%}".format
     print(summary.to_string(formatters={"平均誤差幅度": percent, "近5年平均誤差幅度": percent,
                                         "平均偏差": signed, "最大低估": signed}))
+
+    s = summary
+    print(f"\n後面的步驟用的主要方法是「{MAIN}」：")
+    print(f"  「兩者平均」平均誤差幅度 {s.loc['兩者平均', '平均誤差幅度']:.1%}，比「{MAIN}」的 "
+          f"{s.loc[MAIN, '平均誤差幅度']:.1%} 小，但平均偏差 {s.loc['兩者平均', '平均偏差']:+.1%}，長期偏低；")
+    print(f"  「{MAIN}」平均偏差 {s.loc[MAIN, '平均偏差']:+.1%}，幾乎不偏。做產能規劃時，一直低估會讓產能不夠，"
+          "比平均多差一點更麻煩，所以主要方法不換。")
+    print("  另外，兩個方法錯的方向相反時，取平均會互相抵掉一部分；錯的方向一樣時（例如需求加速時都低估），取平均也救不了。")
 
     print(f"\nSaved: {OUT_PATH}")
     print(f"Saved: {FIG_PATH}")
