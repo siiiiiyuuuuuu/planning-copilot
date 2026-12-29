@@ -4,3 +4,4 @@ openpyxl
 matplotlib
 numpy
 scikit-learn
+sentence-transformers

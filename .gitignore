@@ -225,6 +225,7 @@ __marimo__/
 # 原始文件有版權，不上傳
 data/raw/
 data/processed/
+data/index/
 
 # API 金鑰
 .env
