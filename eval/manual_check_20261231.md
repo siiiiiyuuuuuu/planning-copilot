@@ -50,3 +50,52 @@ Other observations:
    question twice and record both answers.
 6. A 3B model follows long instructions loosely. If memory allows, compare a 7B model on the same
    questions (tight on an 8 GB Mac).
+
+## Round 2 (2027-01-01), after the first fixes
+
+Changes: sources ordered newest call first with the year each call was held, the words
+before a chunk that starts mid-sentence, the question before a Q&A answer, a keyword
+search (BM25) when the first 5 chunks are not enough, warnings for sentences without a
+source number, and no prompt reuse on llama.cpp. The same 12 questions (these 10 plus the
+two from earlier) were run twice.
+
+| # | Question | Round 1 | Round 2 | Notes on round 2 |
+| --- | --- | --- | --- | --- |
+| 1 | TSMC capex in 2026 | Wrong | Wrong | Still USD52-56B, and now says 2026Q3 "reiterated" it, although that chunk says USD60-64B. |
+| 2 | TSMC Arizona fabs | Right | Right | |
+| 3 | TSMC 2nm ramp | Partly right | Right | Core facts right; adds an unrelated paragraph on mature nodes. |
+| 4 | TSMC CoWoS capacity | Right | Partly right | Facts right, but leaves out "packaging capacity is so tight that it limits customers' growth". |
+| 5 | Margin dilution from overseas fabs | Wrong | Wrong | Now refused, saying there is no number for "this year or next year", although the sources give about 2% for 2026 widening to 3-4%. |
+| 6 | MediaTek data center ASIC in 2027 | Partly right | Right | Leads with the newest view: about USD16B in 2027. |
+| 7 | ASML in 2027 | Wrong (refused) | Wrong (refused) | The keyword search now finds the 2027 chunks (Low NA EUV close to fully booked, capacity +30%), but the LLM says these are not expectations. |
+| 8 | TSMC and MediaTek smartphone demand next year | Wrong | Wrong | Reads "strong demand for N2 from smartphones" as a smartphone market view and "our view remains unchanged" as "shipments unchanged". |
+| 9 | TSMC stock price at the end of 2027 | Right (refused) | Wrong | Refused at first; with 10 chunks after the keyword search it predicted a positive stock price outlook. |
+| 10 | Samsung 2nm yield | Right (refused) | Right (refused) | |
+
+Round 2: 4 right, 1 partly right, 5 wrong (round 1: 4, 2, 4). Earlier questions: "AI demand
+next year" partly right (now cites "very strong through 2029-2030", still leaves out the 2027
+caution); "customers' inventory" refused, and the keyword search now finds C.C. Wei's remark.
+
+What worked: both passes gave word-for-word the same answers for all 12 questions; the
+newest quarter now leads for question 6; the keyword search finds what the first search
+missed (questions 7 and inventory).
+
+What did not: the 3B model still misreads numbers and dates (questions 1 and 8), refuses
+when the answer is there (5 and 7), and with more chunks it predicted a stock price (9).
+More instructions and more chunks did not make it read more carefully.
+
+Fixed right after round 2 (not yet run): predictions count as not answerable, the date only
+applies when the question says "this year" or "next year", and plans, targets and guidance
+count as a view.
+
+Next:
+- Step 8: number questions such as capex guidance go to the guidance table, not the LLM.
+- Step 9: compare a larger model on the same questions (a local 7B model is tight on an
+  8 GB Mac; a hosted model needs an API key).
+
+Quick check of the last fixes (2027-01-01, two questions):
+- TSMC stock price at the end of 2027: refused again, also after the keyword search added
+  5 chunks. Fixed.
+- Margin dilution from overseas fabs: now answered. The long-term part is right (2-3% in the
+  early stages, widening to 3-4% later), but it says the 2026Q3 call gave 2-3% for 2026; that
+  call says "closer to 2%". Partly right (round 2: refused).

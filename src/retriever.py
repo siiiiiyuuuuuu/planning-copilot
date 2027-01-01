@@ -14,8 +14,13 @@ Run from the project folder:
 Searching reuses the saved index. It is rebuilt only when it is missing or a
 transcript file in data/processed is newer than it. After changing
 passage_text() or the model, run "build" yourself.
+
+keyword_search() is a second way to search (BM25): it looks only at the words
+themselves. answerer.py uses it when the meaning-based search did not find enough.
 """
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -231,6 +236,76 @@ def search(question, k=5, company=None, management_only=False, vectors=None, chu
         results.append(hit)
         if len(results) == k:
             break
+    return results
+
+
+# Words too common to help a keyword search.
+STOPWORDS = set("""a an and are as at be been but by can could did do does for from had has
+have how i if in into is it its me my not of on or our out so than that the their them then
+there these they this those to up was we were what when where which who why will with would
+you your about say said says too much many very more most some any all also just only each
+other such both few no s t""".split())
+
+
+def words(text):
+    """Lowercase words and numbers, such as "2027" and "n2", without very common words."""
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS]
+
+
+def companies_named(question):
+    """The companies a question names, e.g. ["asml"] for "What does ASML expect for 2027?"."""
+    named = []
+    for key, name in COMPANY_NAMES.items():
+        if re.search(r"\b" + name.lower() + r"\b", question.lower()):
+            named.append(key)
+    return named
+
+
+def keyword_search(question, chunks, k=5, management_only=False):
+    """Return the k chunks that share the most telling words with the question, best first.
+
+    The meaning-based search can miss an exact word such as a year ("2027") or a
+    name. This search (BM25) only counts words: a chunk gets points for every
+    question word it contains, more for rare words than for common ones, and a
+    little less when the chunk is long. The score is not comparable with the
+    meaning-based score. If the question names companies, only their chunks count.
+    """
+    named = companies_named(question)
+    k1, b = 1.5, 0.75
+    docs = [words(passage_text(c)) for c in chunks]
+    average_length = sum(len(d) for d in docs) / len(docs)
+    doc_count = {}                       # how many chunks contain each word
+    for d in docs:
+        for w in set(d):
+            doc_count[w] = doc_count.get(w, 0) + 1
+
+    # Once the chunks are limited to the named companies, their names add nothing.
+    question_words = set(words(question)) - set(COMPANY_NAMES[key].lower() for key in named)
+    scored = []
+    for i, d in enumerate(docs):
+        if management_only and role(chunks[i]) != "management":
+            continue
+        if named and chunks[i]["company"] not in named:
+            continue
+        counts = {}
+        for w in d:
+            counts[w] = counts.get(w, 0) + 1
+        score = 0.0
+        for w in question_words:
+            tf = counts.get(w, 0)
+            if tf == 0:
+                continue
+            rarity = math.log(1 + (len(docs) - doc_count[w] + 0.5) / (doc_count[w] + 0.5))
+            score += rarity * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len(d) / average_length))
+        if score > 0:
+            scored.append((score, i))
+    scored.sort(reverse=True)
+
+    results = []
+    for score, i in scored[:k]:
+        hit = dict(chunks[i])
+        hit["score"] = round(score, 3)
+        results.append(hit)
     return results
 
 
